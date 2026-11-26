@@ -1,0 +1,1375 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Cristian vs. os CVEs — Feliz Aniversário!</title>
+<style>
+  /* ====== Estilo geral: tema terminal/hacker ====== */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000;
+    overflow: hidden;
+    font-family: ui-monospace, "Courier New", monospace;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body { display: flex; align-items: center; justify-content: center; }
+
+  /* Moldura do jogo com brilho neon */
+  #moldura {
+    position: relative;
+    border: 2px solid #39ff14;
+    box-shadow: 0 0 12px #39ff14, 0 0 40px rgba(57,255,20,.35), inset 0 0 20px rgba(57,255,20,.2);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%; height: 100%;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  /* Efeito de linhas de varredura (CRT) */
+  #moldura::after {
+    content: "";
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0, rgba(0,0,0,0) 2px, rgba(0,0,0,.18) 3px);
+    mix-blend-mode: multiply;
+  }
+
+  /* ====== Controles de toque (só aparecem em telas sensíveis ao toque) ====== */
+  #controles { display: none; }
+  body.toque #controles {
+    display: block;
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .btn {
+    position: absolute;
+    pointer-events: auto;
+    width: 72px; height: 72px;
+    border-radius: 50%;
+    border: 2px solid #39ff14;
+    background: rgba(0, 30, 10, .45);
+    color: #39ff14;
+    font: bold 26px ui-monospace, monospace;
+    display: flex; align-items: center; justify-content: center;
+    text-shadow: 0 0 6px #39ff14;
+    box-shadow: 0 0 10px rgba(57,255,20,.5);
+    touch-action: none;
+  }
+  .btn.ativo { background: rgba(57,255,20,.35); }
+  #b-esq  { left: 18px;  bottom: 22px; }
+  #b-dir  { left: 104px; bottom: 22px; }
+  #b-pulo { right: 22px; bottom: 22px; width: 88px; height: 88px; font-size: 18px; }
+  #b-pausa{ right: 18px; top: 14px; width: 48px; height: 48px; font-size: 16px; }
+</style>
+</head>
+<body>
+
+<div id="moldura"><canvas id="jogo" width="960" height="540"></canvas></div>
+
+<!-- Botões virtuais para celular -->
+<div id="controles">
+  <div class="btn" id="b-esq"  data-k="esq">◀</div>
+  <div class="btn" id="b-dir"  data-k="dir">▶</div>
+  <div class="btn" id="b-pulo" data-k="pulo">PULAR</div>
+  <div class="btn" id="b-pausa" data-k="pausa">II</div>
+</div>
+
+<script>
+"use strict";
+/* =====================================================================
+   CRISTIAN vs. OS CVEs — jogo de plataforma de aniversário
+   Tudo em um arquivo: canvas 2D, sem bibliotecas externas.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   1. CONFIGURAÇÃO DO CANVAS E ESCALA
+   O jogo é desenhado sempre em 960x540 e escalado para caber na tela.
+--------------------------------------------------------------------- */
+const W = 960, H = 540;
+const canvas = document.getElementById('jogo');
+const ctx = canvas.getContext('2d');
+const moldura = document.getElementById('moldura');
+ctx.imageSmoothingEnabled = false;
+
+function redimensionar() {
+  const escala = Math.min((window.innerWidth - 8) / W, (window.innerHeight - 8) / H);
+  moldura.style.width = Math.floor(W * escala) + 'px';
+  moldura.style.height = Math.floor(H * escala) + 'px';
+}
+window.addEventListener('resize', redimensionar);
+redimensionar();
+
+const FONTE = 'ui-monospace, "Courier New", monospace';
+function fonte(tam, peso = 'bold') { ctx.font = `${peso} ${tam}px ${FONTE}`; }
+
+/* ---------------------------------------------------------------------
+   2. ENTRADA (teclado + toque)
+   teclas[k]  = tecla segurada
+   apertou[k] = tecla apertada neste quadro (borda de subida)
+--------------------------------------------------------------------- */
+const teclas = {}, apertou = {};
+const MAPA_TECLAS = {
+  ArrowLeft: 'esq', KeyA: 'esq',
+  ArrowRight: 'dir', KeyD: 'dir',
+  Space: 'pulo', KeyW: 'pulo', ArrowUp: 'pulo',
+  KeyP: 'pausa', Escape: 'pausa',
+  Enter: 'ok', KeyM: 'mudo'
+};
+window.addEventListener('keydown', e => {
+  const k = MAPA_TECLAS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  if (!teclas[k]) apertou[k] = true;
+  teclas[k] = true;
+  iniciarAudio();
+});
+window.addEventListener('keyup', e => {
+  const k = MAPA_TECLAS[e.code];
+  if (k) teclas[k] = false;
+});
+
+// Botões virtuais
+if ('ontouchstart' in window || matchMedia('(pointer: coarse)').matches) {
+  document.body.classList.add('toque');
+}
+document.querySelectorAll('.btn').forEach(b => {
+  const k = b.dataset.k;
+  const soltar = e => { e.preventDefault(); teclas[k] = false; b.classList.remove('ativo'); };
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (!teclas[k]) apertou[k] = true;
+    teclas[k] = true;
+    b.classList.add('ativo');
+    iniciarAudio();
+  });
+  b.addEventListener('pointerup', soltar);
+  b.addEventListener('pointercancel', soltar);
+  b.addEventListener('pointerleave', soltar);
+});
+// Tocar/clicar no jogo confirma menus e diálogos
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); apertou.ok = true; iniciarAudio(); });
+
+// Pausa automática ao trocar de aba
+window.addEventListener('blur', () => { if (estado === 'jogando') estado = 'pausa'; });
+
+function confirmou() { return apertou.ok || apertou.pulo; }
+function limparApertos() { for (const k in apertou) apertou[k] = false; }
+
+/* ---------------------------------------------------------------------
+   3. SONS SIMPLES (Web Audio, sem arquivos). Tecla M liga/desliga.
+--------------------------------------------------------------------- */
+let audio = null, mudo = false;
+function iniciarAudio() {
+  if (!audio) {
+    try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+  } else if (audio.state === 'suspended') audio.resume();
+}
+function bip(freq, dur = 0.08, tipo = 'square', vol = 0.06, deslize = 0) {
+  if (!audio || mudo) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = tipo;
+  o.frequency.setValueAtTime(freq, audio.currentTime);
+  if (deslize) o.frequency.linearRampToValueAtTime(freq + deslize, audio.currentTime + dur);
+  g.gain.setValueAtTime(vol, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+  o.connect(g); g.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + dur);
+}
+const som = {
+  pulo:    () => bip(320, 0.12, 'square', 0.05, 280),
+  patch:   () => { bip(880, 0.06); setTimeout(() => bip(1320, 0.08), 60); },
+  pisao:   () => bip(220, 0.15, 'sawtooth', 0.06, -160),
+  dano:    () => bip(140, 0.3, 'sawtooth', 0.08, -100),
+  power:   () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => bip(f, 0.09, 'triangle', 0.07), i * 70)),
+  fase:    () => [392, 523, 659, 784, 1046].forEach((f, i) => setTimeout(() => bip(f, 0.12, 'triangle', 0.07), i * 110)),
+  vitoria: () => [523, 523, 587, 523, 698, 659].forEach((f, i) => setTimeout(() => bip(f, 0.22, 'triangle', 0.08), i * 260)),
+  falar:   () => bip(600 + Math.random() * 200, 0.03, 'square', 0.02)
+};
+
+/* ---------------------------------------------------------------------
+   4. NÍVEIS — edite aqui!
+   Funções auxiliares para montar os arrays de forma legível:
+     G(x, largura)              -> chão (sólido) no y=480
+     F(x, y, largura)           -> plataforma flutuante (atravessável por baixo)
+     M(x, y, larg, eixo, de, ate, vel) -> plataforma móvel (eixo 'x' ou 'y')
+     E(x, superficie, de, ate, vel, id, hp) -> inimigo CVE patrulhando de..ate
+--------------------------------------------------------------------- */
+const CHAO = 480;
+const G = (x, w) => ({ x, y: CHAO, w, h: 60 });
+const F = (x, y, w) => ({ x, y, w, h: 18 });
+const M = (x, y, w, eixo, de, ate, vel) => ({ x, y: eixo === 'y' ? de : y, w, h: 18, eixo, de, ate, vel, movel: true });
+const E = (x, sup, de, ate, vel, id, hp = 1) => ({ x, sup, de, ate, vel, id, hp });
+
+const NIVEIS = [
+  /* ===================== FASE 1 ===================== */
+  {
+    nome: 'FASE 1: NOTEBOOK INFECTADO',
+    mensagem: 'Feliz aniversário, Cristian! Bora limpar esse notebook?',
+    descricao: 'Desvie ou pule em cima dos CVEs, colete os patches e chegue ao terminal seguro.',
+    concluido: 'Notebook limpo! Parabéns, Cristian!',
+    tema: 'notebook', largura: 2700, tempo: 0,
+    inicio: { x: 60, y: 400 },
+    plataformas: [
+      G(0, 700), G(830, 620), G(1580, 1120),
+      F(280, 390, 120), F(470, 310, 120), F(900, 380, 130), F(1120, 300, 130),
+      F(1330, 390, 100), F(1700, 380, 120), F(1900, 300, 140), F(2150, 380, 120)
+    ],
+    inimigos: [
+      E(420, CHAO, 330, 660, 1.1, 'CVE-2024-3094'),
+      E(1000, CHAO, 880, 1410, 1.3, 'CVE-2021-44228'),
+      E(1930, 300, 1900, 2010, 0.8, 'CVE-2017-0144'),
+      E(2300, CHAO, 2200, 2500, 1.4, 'CVE-2014-0160')
+    ],
+    patches: [[340,355],[530,275],[620,450],[965,345],[1185,265],[1380,355],[1250,450],
+              [1760,345],[1940,450],[2210,345],[2380,450],[2470,450]],
+    powerups: [{ x: 1970, y: 255, tipo: 'firewall' }],
+    checkpoints: [{ x: 1620, y: CHAO }],
+    dicas: [
+      { x: 60,   y: 210, t: '← → ou A / D para andar' },
+      { x: 60,   y: 235, t: 'ESPAÇO ou W para pular   ·   P = pausa' },
+      { x: 720,  y: 220, t: 'Pule EM CIMA do CVE para neutralizá-lo!' },
+      { x: 1560, y: 230, t: 'BACKUP = ponto de restauração' },
+      { x: 1860, y: 190, t: 'FIREWALL: imunidade por 8s' },
+      { x: 2380, y: 230, t: 'Terminal seguro à frente →' }
+    ],
+    npcs: [{
+      quem: 'danrley', x: 200, sup: CHAO, gatilho: 0,
+      fala: 'E aí, Cristian! Feliz aniversário, cara! Dica rápida: esses bichos vermelhos são CVEs, vulnerabilidades públicas catalogadas, cada uma com seu ID. Pule em cima deles para neutralizar ou simplesmente desvie. E pegue os patches verdes: cada um fecha uma brecha!'
+    }],
+    objetivo: { x: 2600, tipo: 'terminal' }
+  },
+
+  /* ===================== FASE 2 ===================== */
+  {
+    nome: 'FASE 2: REDE CORPORATIVA',
+    mensagem: 'Boa, Cristian! Você chegou à Fase 2!',
+    descricao: 'Os CVEs se espalharam pelos servidores e estão mais rápidos. Use os servidores em migração para atravessar.',
+    concluido: 'Rede blindada! Que aniversariante!',
+    tema: 'rede', largura: 3300, tempo: 0,
+    inicio: { x: 60, y: 400 },
+    plataformas: [
+      G(0, 600), G(1000, 500), G(1900, 420), G(2720, 580),
+      F(180, 380, 110), F(380, 300, 110), F(1120, 380, 110), F(1300, 300, 120),
+      F(2000, 380, 100), F(2180, 300, 110), F(2390, 400, 90),
+      M(610, 470, 110, 'x', 610, 880, 1.6),
+      M(1510, 470, 110, 'x', 1510, 1780, 1.9),
+      M(2520, 0, 100, 'y', 300, 450, 1.3)
+    ],
+    inimigos: [
+      E(320, CHAO, 250, 560, 2.0, 'CVE-2023-4966'),
+      E(1100, CHAO, 1010, 1460, 2.3, 'CVE-2023-23397'),
+      E(1310, 300, 1300, 1390, 1.2, 'CVE-2022-30190'),
+      E(2000, CHAO, 1910, 2280, 2.4, 'CVE-2019-0708'),
+      E(2190, 300, 2180, 2260, 1.0, 'CVE-2021-4034'),
+      E(2950, CHAO, 2900, 3120, 2.5, 'CVE-2024-6387')
+    ],
+    patches: [[235,345],[435,265],[520,450],[750,420],[1060,450],[1175,345],[1650,420],
+              [2050,345],[2235,255],[2435,360],[2570,260],[2800,450],[3050,450]],
+    powerups: [{ x: 1360, y: 250, tipo: 'antivirus' }, { x: 1700, y: 405, tipo: 'firewall' }],
+    checkpoints: [{ x: 1020, y: CHAO }, { x: 1920, y: CHAO }, { x: 2740, y: CHAO }],
+    dicas: [
+      { x: 540,  y: 220, t: 'Servidor em migração: espere ele chegar!' },
+      { x: 2360, y: 220, t: 'Este sobe e desce: calcule o pulo' }
+    ],
+    npcs: [{
+      quem: 'andreia', x: 2830, sup: CHAO, gatilho: 2760,
+      fala: 'Cristian, presta atenção que essa é importante! Na Fase 3 o tempo é curto: não perca tempo caçando todo patch, foque no COFRE. Pegue o FIREWALL no caminho e lembre que os CVEs grandes e roxos precisam de DOIS pulos. Ah, e feliz aniversário!'
+    }],
+    objetivo: { x: 3200, tipo: 'terminal' }
+  },
+
+  /* ===================== FASE 3 ===================== */
+  {
+    nome: 'FASE 3: ATAQUE DE RANSOMWARE',
+    mensagem: 'Mandou bem, Cristian! Fase 3: a hora da verdade!',
+    descricao: 'O ransomware está criptografando tudo! Chegue ao cofre e aplique o patch final antes do tempo acabar.',
+    concluido: 'PATCH FINAL APLICADO! O ataque foi contido!',
+    tema: 'ransomware', largura: 3500, tempo: 60,
+    inicio: { x: 60, y: 400 },
+    plataformas: [
+      G(0, 520), G(660, 320), G(1110, 360), G(1720, 320), G(2340, 1160),
+      F(200, 380, 100), F(380, 300, 100), F(720, 380, 90), F(860, 300, 90),
+      F(1180, 380, 100), F(1340, 300, 100), F(1760, 380, 90), F(1920, 300, 100),
+      F(2100, 390, 80), F(2500, 380, 110), F(2700, 300, 110), F(2900, 380, 110), F(3100, 300, 100),
+      M(1480, 470, 110, 'x', 1480, 1600, 2.0),
+      M(2210, 0, 90, 'y', 330, 450, 1.6)
+    ],
+    inimigos: [
+      E(330, CHAO, 250, 480, 2.6, 'CVE-2023-34362'),
+      E(760, CHAO, 670, 940, 2.8, 'CVE-2021-34527'),
+      E(1200, CHAO, 1120, 1430, 3.0, 'CVE-2022-26134'),
+      E(1350, 300, 1340, 1410, 1.4, 'CVE-2020-1472'),
+      E(1800, CHAO, 1730, 2000, 2.8, 'CVE-2018-13379'),
+      E(2500, CHAO, 2360, 2800, 3.0, 'CVE-2021-26855', 2),
+      E(2710, 300, 2700, 2770, 1.2, 'CVE-2019-19781'),
+      E(2950, CHAO, 2850, 3250, 3.2, 'CVE-2024-21762', 2)
+    ],
+    patches: [[250,345],[430,265],[590,400],[905,265],[1230,345],[1390,255],[1600,420],
+              [1810,345],[1970,450],[2140,350],[2555,345],[2755,255],[2955,345],[3200,450],[3300,450]],
+    powerups: [{ x: 1970, y: 250, tipo: 'firewall' }, { x: 3150, y: 250, tipo: 'antivirus' }],
+    checkpoints: [{ x: 1130, y: CHAO }, { x: 2360, y: CHAO }],
+    dicas: [
+      { x: 2380, y: 200, t: 'CVEs roxos: 2 pulos para neutralizar!' }
+    ],
+    npcs: [{
+      quem: 'luiz', x: 220, sup: CHAO, gatilho: 0,
+      fala: 'Fala, aniversariante! Toc, toc! Quem é? Um zero-day. Zero-day quem? Ninguém sabe... e é exatamente isso que preocupa! Hahaha! Agora corre, Cristian, que o ransomware não espera!'
+    }],
+    objetivo: { x: 3380, tipo: 'cofre' }
+  }
+];
+
+// Mensagem final da tela de vitória
+const MENSAGEM_FINAL = 'Que o seu novo ano tenha zero vulnerabilidades críticas, todos os patches em dia, muito sucesso e muita alegria. Feliz aniversário, Cristian!';
+const ASSINATURA = '— Danrley, Andreia e Luiz Fernando';
+
+/* ---------------------------------------------------------------------
+   5. PERSONAGENS (aparência dos sprites)
+   Cada pessoa é desenhada com blocos de pixel. Sem crachás.
+--------------------------------------------------------------------- */
+const PERSONAGENS = {
+  cristian: { nome: 'Cristian', pele: '#d9a47a', cabelo: 'cacheado', corCabelo: '#24160d',
+              camisa: '#1b1b1b', ombro: '#3a3a3a', calca: '#2c2f38', sapato: '#0d0d0d',
+              oculos: true, barba: '#3a2414', notebook: true, cor: '#39ff14' },
+  danrley:  { nome: 'Danrley', pele: '#c68a5e', cabelo: 'curto', corCabelo: '#111',
+              camisa: '#9c9c9c', ombro: '#b8b8b8', calca: '#1a1a1a', sapato: '#0d0d0d',
+              barba: '#2a1a10', barbaLeve: true, cor: '#c8c8c8' },
+  andreia:  { nome: 'Andreia', pele: '#ecbf9c', cabelo: 'longo', corCabelo: '#1e130c',
+              camisa: '#f4f4f4', ombro: '#ffffff', calca: '#2b3f6b', sapato: '#111',
+              laco: true, cor: '#ff7ce5' },
+  luiz:     { nome: 'Luiz Fernando', pele: '#b97a50', cabelo: 'curto', corCabelo: '#111',
+              camisa: '#8a1c2e', ombro: '#a8283d', calca: '#3b5a8a', sapato: '#101010',
+              cor: '#ff5a6e' }
+};
+
+/* Desenha uma pessoa em pixel art (grade 13x22, cada bloco = 'escala' px).
+   x,y = canto superior esquerdo; dir = 1 (direita) ou -1 (esquerda); passo = -1/0/1 */
+function desenharPessoa(x, y, cfg, passo = 0, dir = 1, escala = 2, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(Math.round(x + 6.5 * escala), Math.round(y));
+  ctx.scale(dir, 1);
+  ctx.translate(-6.5 * escala, 0);
+  const r = (gx, gy, gw, gh, c) => { ctx.fillStyle = c; ctx.fillRect(gx * escala, gy * escala, gw * escala, gh * escala); };
+
+  // Cabelo comprido (atrás do corpo) — rabo de cavalo
+  if (cfg.cabelo === 'longo') { r(1, 1, 3, 12, cfg.corCabelo); r(0, 4, 2, 9, cfg.corCabelo); }
+
+  // Pernas e sapatos (animação simples de caminhada)
+  r(3 + passo, 15, 3, 5, cfg.calca); r(7 - passo, 15, 3, 5, cfg.calca);
+  r(3 + passo, 20, 3, 2, cfg.sapato); r(7 - passo, 20, 4, 2, cfg.sapato);
+
+  // Tronco e braços
+  r(2, 7, 9, 8, cfg.camisa);
+  r(2, 7, 9, 1, cfg.ombro);
+  r(1, 7, 2, 4, cfg.camisa); r(10, 7, 2, 4, cfg.camisa);
+  r(1, 11 - Math.abs(passo), 2, 3, cfg.pele); r(10, 11 - Math.abs(passo), 2, 3, cfg.pele);
+  if (cfg.camisa === '#f4f4f4') { // bolinhas da blusa branca
+    r(3, 10, 1, 1, '#d8d8d8'); r(6, 12, 1, 1, '#d8d8d8'); r(9, 9, 1, 1, '#d8d8d8');
+  }
+  if (cfg.laco) { r(5, 7, 3, 2, '#111'); r(4, 7, 1, 1, '#111'); r(8, 7, 1, 1, '#111'); r(6, 9, 1, 2, '#111'); }
+
+  // Pescoço e cabeça
+  r(5, 6, 3, 1, cfg.pele);
+  r(3, 0, 7, 7, cfg.pele);
+
+  // Cabelo
+  if (cfg.cabelo === 'cacheado') {
+    r(2, -1, 9, 3, cfg.corCabelo); r(3, -2, 2, 1, cfg.corCabelo); r(6, -2, 2, 1, cfg.corCabelo);
+    r(9, -2, 1, 1, cfg.corCabelo); r(2, 1, 1, 3, cfg.corCabelo);
+  } else if (cfg.cabelo === 'curto') {
+    r(3, -1, 7, 2, cfg.corCabelo); r(2, 0, 1, 3, cfg.corCabelo); r(3, 1, 1, 1, cfg.corCabelo);
+  } else if (cfg.cabelo === 'longo') {
+    r(2, -1, 9, 2, cfg.corCabelo); r(2, 0, 2, 6, cfg.corCabelo); r(9, 0, 1, 2, cfg.corCabelo);
+  }
+
+  // Olhos, óculos, barba, boca
+  if (cfg.oculos) {
+    r(5, 2, 2, 2, '#0a0a0a'); r(8, 2, 2, 2, '#0a0a0a'); r(7, 2, 1, 1, '#0a0a0a');
+    r(5, 2, 1, 1, '#9fd8ff'); r(8, 2, 1, 1, '#9fd8ff');
+  } else {
+    r(6, 3, 1, 1, '#111'); r(8, 3, 1, 1, '#111');
+  }
+  if (cfg.barba) {
+    if (cfg.barbaLeve) { r(5, 6, 4, 1, cfg.barba); }
+    else { r(3, 4, 1, 3, cfg.barba); r(4, 5, 6, 2, cfg.barba); }
+  }
+  r(6, 5, 2, 1, '#b5524f'); // sorriso
+
+  // Notebook do Cristian (o detalhe que o identifica)
+  if (cfg.notebook) {
+    r(10, 10, 6, 4, '#6b7280');
+    r(11, 10, 4, 3, '#39ff14');
+    r(11, 11, 3, 1, '#0b3d0b');
+    r(9, 13, 7, 1, '#9ca3af');
+  }
+  ctx.restore();
+}
+
+/* ---------------------------------------------------------------------
+   6. ESTADO DO JOGO
+--------------------------------------------------------------------- */
+let estado = 'inicio';      // inicio | intro | jogando | pausa | dialogo | concluido | gameover | vitoria
+let tempoEstado = 0;        // quadros desde a última troca de estado
+let tick = 0;               // contador global de quadros
+let nivelAtual = 0;
+let nivel = null;           // cópia "viva" do nível em jogo
+let pontos = 0, pontosInicioNivel = 0;
+let vidas = 3;
+let tempoRestante = 0;
+let camX = 0;
+let checkpointAtual = null;
+let motivoGameOver = '';
+let dialogo = null;
+let tremor = 0;
+const npcsVistos = new Set(); // NPCs já vistos não reaparecem ao reiniciar a fase
+let particulas = [], textos = [], confetes = [];
+
+const jog = { x: 0, y: 0, w: 26, h: 44, vx: 0, vy: 0, dir: 1, noChao: false, sobre: null,
+              coyote: 0, buffer: 0, invul: 0, escudo: 0, escudoMax: 1, anim: 0 };
+
+function mudarEstado(novo) { estado = novo; tempoEstado = 0; }
+
+/* Monta o nível i a partir do array NIVEIS (cópia, para poder reiniciar) */
+function carregarNivel(i, reinicio = false) {
+  nivelAtual = i;
+  const N = NIVEIS[i];
+  if (!reinicio) pontosInicioNivel = pontos;
+  else pontos = pontosInicioNivel;
+
+  nivel = {
+    ...N,
+    plataformas: N.plataformas.map(p => ({ ...p, dir: 1, dx: 0, dy: 0 })),
+    inimigos: N.inimigos.map(e => {
+      const grande = e.hp > 1;
+      const w = grande ? 40 : 30, h = grande ? 34 : 26;
+      return { x: e.x, y: e.sup - h, w, h, de: e.de, ate: e.ate, vel: e.vel, dir: 1,
+               id: e.id, hp: e.hp, grande, vivo: true, morte: 0, atordoado: 0 };
+    }),
+    patches: N.patches.map(([x, y]) => ({ x, y, pego: false })),
+    powerups: N.powerups.map(p => ({ ...p, pego: false })),
+    checkpoints: N.checkpoints.map(c => ({ ...c, ativo: false })),
+    npcs: N.npcs.filter(n => !npcsVistos.has(i + '-' + n.quem))
+                .map(n => ({ ...n, y: n.sup - 44, alpha: 0, saindo: false, visto: false }))
+  };
+  const ob = N.objetivo;
+  nivel.objetivo = ob.tipo === 'cofre'
+    ? { x: ob.x, y: CHAO - 100, w: 80, h: 100, tipo: 'cofre' }
+    : { x: ob.x, y: CHAO - 80, w: 60, h: 80, tipo: 'terminal' };
+
+  vidas = 3;
+  tempoRestante = N.tempo;
+  checkpointAtual = { x: N.inicio.x, y: CHAO };
+  particulas = []; textos = [];
+  reposicionarJogador(N.inicio.x, CHAO);
+  jog.escudo = 0; jog.invul = 0;
+  camX = 0;
+}
+
+function reposicionarJogador(x, sup) {
+  jog.x = x; jog.y = sup - jog.h - 2;
+  jog.vx = 0; jog.vy = 0; jog.sobre = null; jog.noChao = false;
+}
+
+/* ---------------------------------------------------------------------
+   7. UTILITÁRIOS
+--------------------------------------------------------------------- */
+const colide = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+const fina = s => s.h < 30; // plataformas finas podem ser atravessadas por baixo
+const limitar = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function explodir(x, y, cor, n = 14, forca = 4) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = Math.random() * forca + 1;
+    particulas.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, vida: 30 + Math.random() * 20, cor });
+  }
+}
+function textoFlutuante(x, y, t, cor = '#39ff14') { textos.push({ x, y, t, cor, vida: 60 }); }
+
+function quebrarTexto(txt, max) {
+  const palavras = txt.split(' '), linhas = [];
+  let linha = '';
+  for (const p of palavras) {
+    const teste = linha ? linha + ' ' + p : p;
+    if (ctx.measureText(teste).width > max && linha) { linhas.push(linha); linha = p; }
+    else linha = teste;
+  }
+  if (linha) linhas.push(linha);
+  return linhas;
+}
+
+function textoNeon(t, x, y, tam, cor, alinhar = 'center', brilho = 12) {
+  fonte(tam);
+  ctx.textAlign = alinhar;
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = cor; ctx.shadowBlur = brilho;
+  ctx.fillStyle = cor;
+  ctx.fillText(t, x, y);
+  ctx.shadowBlur = 0;
+}
+
+/* ---------------------------------------------------------------------
+   8. ATUALIZAÇÃO (lógica, 60 vezes por segundo)
+--------------------------------------------------------------------- */
+function atualizar() {
+  tick++; tempoEstado++;
+  if (apertou.mudo) mudo = !mudo;
+
+  switch (estado) {
+    case 'inicio':
+      if (confirmou() && tempoEstado > 20) { pontos = 0; npcsVistos.clear(); carregarNivel(0); mudarEstado('intro'); som.fase(); }
+      break;
+
+    case 'intro':
+      if (confirmou() && tempoEstado > 25) mudarEstado('jogando');
+      break;
+
+    case 'pausa':
+      if (apertou.pausa || (confirmou() && tempoEstado > 10)) mudarEstado('jogando');
+      break;
+
+    case 'dialogo':
+      atualizarDialogo();
+      atualizarEfeitos();
+      break;
+
+    case 'jogando':
+      if (apertou.pausa) { mudarEstado('pausa'); break; }
+      atualizarJogo();
+      break;
+
+    case 'concluido':
+      atualizarEfeitos();
+      if (confirmou() && tempoEstado > 45) {
+        if (nivelAtual < NIVEIS.length - 1) { carregarNivel(nivelAtual + 1); mudarEstado('intro'); som.fase(); }
+        else { iniciarConfetes(); mudarEstado('vitoria'); som.vitoria(); }
+      }
+      break;
+
+    case 'gameover':
+      if (confirmou() && tempoEstado > 45) { carregarNivel(nivelAtual, true); mudarEstado('jogando'); }
+      break;
+
+    case 'vitoria':
+      atualizarConfetes();
+      if (confirmou() && tempoEstado > 90) mudarEstado('inicio');
+      break;
+  }
+}
+
+function atualizarJogo() {
+  // Timer (apenas na fase com tempo)
+  if (nivel.tempo > 0) {
+    tempoRestante -= 1 / 60;
+    if (tempoRestante <= 0) { tempoRestante = 0; perderTudo('tempo'); return; }
+  }
+
+  atualizarPlataformasMoveis();
+  atualizarJogador();
+  if (estado !== 'jogando') return;
+  atualizarInimigos();
+  if (estado !== 'jogando') return;
+  atualizarColetaveis();
+  atualizarNPCs();
+  atualizarEfeitos();
+
+  // Checkpoints
+  for (const c of nivel.checkpoints) {
+    if (!c.ativo && jog.x > c.x) {
+      c.ativo = true; checkpointAtual = c;
+      textoFlutuante(c.x, c.y - 90, 'BACKUP SALVO!', '#00e5ff'); bip(700, 0.1, 'triangle');
+    }
+  }
+
+  // Objetivo (terminal ou cofre)
+  if (colide(jog, nivel.objetivo)) {
+    const bonusTempo = nivel.tempo > 0 ? Math.ceil(tempoRestante) * 10 : 0;
+    nivel.bonus = 200 + bonusTempo;
+    pontos += nivel.bonus;
+    explodir(nivel.objetivo.x + 30, nivel.objetivo.y + 30, '#39ff14', 40, 6);
+    mudarEstado('concluido');
+    som.fase();
+  }
+
+  // Câmera acompanha o jogador
+  const alvo = limitar(jog.x - W * 0.4, 0, nivel.largura - W);
+  camX += (alvo - camX) * 0.15;
+  if (tremor > 0) tremor--;
+}
+
+function atualizarPlataformasMoveis() {
+  for (const m of nivel.plataformas) {
+    if (!m.movel) continue;
+    const ax = m.x, ay = m.y, eixo = m.eixo;
+    m[eixo] += m.vel * m.dir;
+    if (m[eixo] >= m.ate) { m[eixo] = m.ate; m.dir = -1; }
+    if (m[eixo] <= m.de) { m[eixo] = m.de; m.dir = 1; }
+    m.dx = m.x - ax; m.dy = m.y - ay;
+  }
+}
+
+function atualizarJogador() {
+  const p = jog;
+  const direcao = (teclas.dir ? 1 : 0) - (teclas.esq ? 1 : 0);
+
+  // Movimento horizontal com aceleração suave
+  if (direcao !== 0) { p.vx += direcao * 0.8; p.dir = direcao; }
+  else p.vx *= 0.72;
+  p.vx = limitar(p.vx, -4.4, 4.4);
+  if (Math.abs(p.vx) < 0.05) p.vx = 0;
+
+  // Pulo com "buffer" e "coyote time" (deixa o controle mais justo)
+  if (apertou.pulo) p.buffer = 8; else if (p.buffer > 0) p.buffer--;
+  if (p.noChao) p.coyote = 7; else if (p.coyote > 0) p.coyote--;
+  if (p.buffer > 0 && p.coyote > 0) {
+    p.vy = -12.6; p.buffer = 0; p.coyote = 0; p.noChao = false; p.sobre = null;
+    som.pulo();
+  }
+  if (!teclas.pulo && p.vy < -5) p.vy = -5; // pulo variável (solte cedo = pulo baixo)
+
+  // Gravidade
+  p.vy = Math.min(p.vy + 0.6, 13);
+
+  // Plataforma móvel carrega o jogador
+  if (p.sobre && p.sobre.movel) { p.x += p.sobre.dx; p.y += p.sobre.dy; }
+
+  // Eixo X: colisão lateral só com blocos sólidos
+  p.x += p.vx;
+  for (const s of nivel.plataformas) {
+    if (!fina(s) && colide(p, s)) {
+      if (p.vx > 0) p.x = s.x - p.w; else if (p.vx < 0) p.x = s.x + s.w;
+      p.vx = 0;
+    }
+  }
+  p.x = limitar(p.x, 0, nivel.largura - p.w);
+
+  // Eixo Y
+  const baseAnterior = p.y + p.h;
+  p.y += p.vy;
+  p.noChao = false; p.sobre = null;
+  for (const s of nivel.plataformas) {
+    if (!colide(p, s)) continue;
+    const topoAnterior = s.y - (s.dy || 0);
+    if (fina(s)) {
+      if (p.vy >= 0 && baseAnterior <= topoAnterior + 2) { p.y = s.y - p.h; p.vy = 0; p.noChao = true; p.sobre = s; }
+    } else {
+      if (p.vy >= 0 && baseAnterior <= s.y + 2) { p.y = s.y - p.h; p.vy = 0; p.noChao = true; p.sobre = s; }
+      else if (p.vy < 0) { p.y = s.y + s.h; p.vy = 0; }
+    }
+  }
+
+  // Animação de caminhada
+  if (p.noChao && Math.abs(p.vx) > 0.5) p.anim += Math.abs(p.vx) * 0.08; else p.anim = 0;
+
+  if (p.invul > 0) p.invul--;
+  if (p.escudo > 0) p.escudo--;
+
+  // Caiu no abismo
+  if (p.y > H + 60) {
+    vidas--;
+    som.dano(); tremor = 15;
+    if (vidas <= 0) { perderTudo('vidas'); return; }
+    reposicionarJogador(checkpointAtual.x, checkpointAtual.y);
+    p.invul = 100;
+    textoFlutuante(p.x, p.y - 20, 'Restaurado do backup!', '#00e5ff');
+  }
+}
+
+function tomarDano() {
+  const p = jog;
+  if (p.invul > 0 || p.escudo > 0) return;
+  vidas--;
+  som.dano(); tremor = 15;
+  explodir(p.x + 13, p.y + 22, '#ff2a4d', 16);
+  if (vidas <= 0) { perderTudo('vidas'); return; }
+  p.invul = 100;
+  p.vy = -7; p.vx = -p.dir * 5;
+  textoFlutuante(p.x, p.y - 10, '-1 VIDA', '#ff2a4d');
+}
+
+function perderTudo(motivo) {
+  motivoGameOver = motivo;
+  mudarEstado('gameover');
+}
+
+function atualizarInimigos() {
+  const p = jog;
+  for (const e of nivel.inimigos) {
+    if (!e.vivo) { if (e.morte > 0) e.morte--; continue; }
+    if (e.atordoado > 0) e.atordoado--;
+    else {
+      e.x += e.vel * e.dir;
+      if (e.x >= e.ate) { e.x = e.ate; e.dir = -1; }
+      if (e.x <= e.de) { e.x = e.de; e.dir = 1; }
+    }
+    // Caixa de colisão um pouco menor (mais justo)
+    const caixa = { x: e.x + 3, y: e.y + 4, w: e.w - 6, h: e.h - 4 };
+    if (!colide(p, caixa)) continue;
+
+    if (p.escudo > 0) {
+      // Com escudo: o CVE é bloqueado e destruído
+      matarInimigo(e, 50);
+    } else if (p.vy > 0 && (p.y + p.h - p.vy) <= e.y + 10) {
+      // Pisão por cima
+      e.hp--;
+      p.vy = teclas.pulo ? -12 : -9;
+      som.pisao();
+      if (e.hp <= 0) matarInimigo(e, e.grande ? 250 : 100);
+      else { e.atordoado = 40; textoFlutuante(e.x, e.y - 20, 'MAIS UM!', '#c77dff'); explodir(e.x + e.w / 2, e.y, '#c77dff', 8); }
+    } else {
+      tomarDano();
+      if (estado !== 'jogando') return;
+    }
+  }
+}
+
+function matarInimigo(e, valor) {
+  e.vivo = false; e.morte = 30;
+  pontos += valor;
+  explodir(e.x + e.w / 2, e.y + e.h / 2, e.grande ? '#c77dff' : '#ff2a4d', 20, 5);
+  textoFlutuante(e.x, e.y - 10, `${e.id} corrigido! +${valor}`, '#39ff14');
+}
+
+function atualizarColetaveis() {
+  const p = jog;
+  for (const c of nivel.patches) {
+    if (c.pego) continue;
+    if (colide(p, { x: c.x - 10, y: c.y - 10, w: 20, h: 20 })) {
+      c.pego = true; pontos += 50; som.patch();
+      explodir(c.x, c.y, '#39ff14', 10, 3);
+      textoFlutuante(c.x - 10, c.y - 20, '+50 PATCH', '#39ff14');
+    }
+  }
+  for (const u of nivel.powerups) {
+    if (u.pego) continue;
+    if (colide(p, { x: u.x - 14, y: u.y - 14, w: 28, h: 28 })) {
+      u.pego = true; som.power();
+      if (u.tipo === 'firewall') {
+        p.escudo = p.escudoMax = 480;
+        textoFlutuante(u.x - 40, u.y - 20, 'FIREWALL ATIVO! 8s', '#ff9f1c');
+      } else {
+        p.escudo = p.escudoMax = 300;
+        vidas = Math.min(5, vidas + 1);
+        textoFlutuante(u.x - 40, u.y - 20, 'ANTIVÍRUS! +1 VIDA', '#00e5ff');
+      }
+      pontos += 100;
+      explodir(u.x, u.y, u.tipo === 'firewall' ? '#ff9f1c' : '#00e5ff', 20, 4);
+    }
+  }
+}
+
+function atualizarNPCs() {
+  for (const n of nivel.npcs) {
+    if (n.saindo) {
+      n.x += 2.4; n.alpha -= 0.012; n.anim = (n.anim || 0) + 0.2;
+      continue;
+    }
+    // Aparece (fade-in) quando o Cristian se aproxima
+    if (Math.abs(jog.x - n.x) < 520) n.alpha = Math.min(1, n.alpha + 0.05);
+    // Dispara o diálogo
+    if (!n.visto && jog.x >= n.gatilho && n.alpha > 0.5) {
+      n.visto = true;
+      npcsVistos.add(nivelAtual + '-' + n.quem);
+      abrirDialogo(n);
+      return;
+    }
+  }
+  nivel.npcs = nivel.npcs.filter(n => n.alpha > 0 || !n.saindo);
+}
+
+function abrirDialogo(npc) {
+  fonte(17, 'normal');
+  dialogo = { npc, linhas: quebrarTexto(npc.fala, 640), chars: 0, total: npc.fala.length };
+  jog.vx = 0;
+  mudarEstado('dialogo');
+}
+
+function atualizarDialogo() {
+  const d = dialogo;
+  if (d.chars < d.total) {
+    d.chars += 1.3;
+    if (tick % 4 === 0) som.falar();
+  }
+  if (confirmou() && tempoEstado > 10) {
+    if (d.chars < d.total) d.chars = d.total;
+    else { d.npc.saindo = true; dialogo = null; mudarEstado('jogando'); }
+  }
+}
+
+function atualizarEfeitos() {
+  for (const q of particulas) { q.x += q.vx; q.y += q.vy; q.vy += 0.15; q.vida--; }
+  particulas = particulas.filter(q => q.vida > 0);
+  for (const t of textos) { t.y -= 0.8; t.vida--; }
+  textos = textos.filter(t => t.vida > 0);
+}
+
+/* ---------------- Confetes da vitória ---------------- */
+const CORES_CONFETE = ['#39ff14', '#00e5ff', '#ff7ce5', '#ffe600', '#ff9f1c', '#c77dff', '#ffffff'];
+function novoConfete(topo) {
+  return { x: Math.random() * W, y: topo ? -20 - Math.random() * H : Math.random() * H,
+           vx: (Math.random() - 0.5) * 1.5, vy: 1 + Math.random() * 2.5,
+           rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.3,
+           w: 5 + Math.random() * 6, h: 3 + Math.random() * 4,
+           cor: CORES_CONFETE[Math.floor(Math.random() * CORES_CONFETE.length)] };
+}
+function iniciarConfetes() { confetes = []; for (let i = 0; i < 180; i++) confetes.push(novoConfete(true)); }
+function atualizarConfetes() {
+  for (let i = 0; i < confetes.length; i++) {
+    const c = confetes[i];
+    c.x += c.vx + Math.sin((tick + i) * 0.05) * 0.6; c.y += c.vy; c.rot += c.vr;
+    if (c.y > H + 20) confetes[i] = novoConfete(true);
+  }
+}
+
+/* ---------------------------------------------------------------------
+   9. DESENHO
+--------------------------------------------------------------------- */
+const TEMAS = {
+  notebook:   { fundo: '#04110a', chuva: '#1f8f3a', topo: '#39ff14', corpo: '#18241e', detalhe: '#223229' },
+  rede:       { fundo: '#040a16', chuva: '#1a5f8f', topo: '#00e5ff', corpo: '#0f1a2e', detalhe: '#16253f' },
+  ransomware: { fundo: '#120308', chuva: '#8f1a2e', topo: '#ff2a4d', corpo: '#260a12', detalhe: '#3a0f1b' },
+  menu:       { fundo: '#030a06', chuva: '#1f8f3a' }
+};
+
+// Colunas da "chuva de código" do fundo (geradas uma vez)
+const colunas = [];
+for (let i = 0; i < 44; i++) {
+  let s = '';
+  for (let j = 0; j < 14; j++) s += Math.random() < 0.5 ? '0' : '1';
+  colunas.push({ x: i * 24 + Math.random() * 10, vel: 0.4 + Math.random() * 1.2, off: Math.random() * 900, txt: s });
+}
+
+function desenharFundo(tema, paralaxe = 0) {
+  const T = TEMAS[tema];
+  ctx.fillStyle = T.fundo;
+  ctx.fillRect(0, 0, W, H);
+  // Grade sutil
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.lineWidth = 1;
+  const off = -(paralaxe * 0.5) % 48;
+  for (let x = off; x < W; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 48) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // Chuva de binários
+  fonte(14, 'normal');
+  ctx.textAlign = 'center';
+  ctx.fillStyle = T.chuva;
+  for (const c of colunas) {
+    let x = (c.x - paralaxe * 0.3) % (W + 40);
+    if (x < -20) x += W + 40;
+    const y0 = ((c.off + tick * c.vel) % (H + 300)) - 300;
+    for (let j = 0; j < c.txt.length; j++) {
+      ctx.globalAlpha = 0.05 + (j / c.txt.length) * 0.22;
+      ctx.fillText(c.txt[j], x, y0 + j * 18);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function desenharPlataforma(p, tema) {
+  const T = TEMAS[tema];
+  const x = Math.round(p.x - camX), y = Math.round(p.y);
+  if (x > W || x + p.w < 0) return;
+
+  if (p.movel) {
+    // Plataforma móvel = "pacote de dados" / servidor em migração
+    ctx.fillStyle = '#063b44'; ctx.fillRect(x, y, p.w, p.h);
+    ctx.fillStyle = '#00ffd5'; ctx.fillRect(x, y, p.w, 3);
+    ctx.shadowColor = '#00ffd5'; ctx.shadowBlur = 10;
+    fonte(12); ctx.fillStyle = '#00ffd5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(p.eixo === 'x' ? '« DATA »' : '⇅ SYNC', x + p.w / 2, y + 11);
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  ctx.fillStyle = T.corpo; ctx.fillRect(x, y, p.w, p.h);
+
+  if (tema === 'notebook') {
+    // Teclas de notebook
+    ctx.fillStyle = T.detalhe;
+    for (let ky = y + 8; ky < y + p.h - 6; ky += 16)
+      for (let kx = x + 4 + ((ky / 16) % 2) * 8; kx < x + p.w - 16; kx += 22) ctx.fillRect(kx, ky, 16, 11);
+  } else if (tema === 'rede') {
+    // Rack de servidor com LEDs piscando
+    for (let ky = y + 6; ky < y + p.h - 4; ky += 12) {
+      ctx.fillStyle = T.detalhe; ctx.fillRect(x + 3, ky, p.w - 6, 8);
+      for (let kx = x + 8; kx < x + p.w - 8; kx += 18) {
+        const aceso = ((kx + ky + Math.floor(tick / 8)) * 7) % 5 < 2;
+        ctx.fillStyle = aceso ? '#39ff14' : '#ffb000';
+        ctx.fillRect(kx, ky + 3, 3, 3);
+      }
+    }
+  } else if (tema === 'ransomware') {
+    // Blocos "criptografados" com cadeados
+    ctx.fillStyle = T.detalhe;
+    for (let kx = x + 20; kx < x + p.w - 20 && p.h > 30; kx += 90) {
+      ctx.fillRect(kx, y + 24, 14, 11);
+      ctx.strokeStyle = T.detalhe; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(kx + 7, y + 24, 5, Math.PI, 0); ctx.stroke();
+    }
+  }
+  // Borda superior neon
+  ctx.shadowColor = T.topo; ctx.shadowBlur = 10;
+  ctx.fillStyle = T.topo; ctx.fillRect(x, y, p.w, 3);
+  ctx.shadowBlur = 0;
+}
+
+function desenharCVE(e) {
+  if (!e.vivo && e.morte <= 0) return;
+  const x = e.x - camX, y = e.y;
+  if (x > W + 60 || x + e.w < -60) return;
+  ctx.save();
+  if (!e.vivo) { ctx.globalAlpha = e.morte / 30; ctx.translate(0, (30 - e.morte) * -0.5); }
+  const cx = x + e.w / 2, cy = y + e.h / 2 + 2;
+  const corpo = e.grande ? '#9d2bff' : '#ff2a4d';
+  const piscar = e.atordoado > 0 && tick % 6 < 3;
+
+  // Pernas animadas
+  ctx.strokeStyle = corpo; ctx.lineWidth = 2;
+  for (let i = -1; i <= 1; i++) {
+    const mov = Math.sin(tick * 0.4 + i) * 3;
+    ctx.beginPath(); ctx.moveTo(cx + i * 7, cy + 4); ctx.lineTo(cx + i * 9 - 6, y + e.h + mov * 0.3); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + i * 7, cy + 4); ctx.lineTo(cx + i * 9 + 6, y + e.h - mov * 0.3); ctx.stroke();
+  }
+  // Corpo com brilho de ameaça
+  ctx.shadowColor = corpo; ctx.shadowBlur = 14;
+  ctx.fillStyle = piscar ? '#ffffff' : corpo;
+  ctx.beginPath(); ctx.ellipse(cx, cy, e.w / 2, e.h / 2 - 2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  // Manchas
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.fillRect(cx - 6, cy - 2, 4, 4); ctx.fillRect(cx + 3, cy + 2, 4, 3);
+  // Antenas
+  ctx.strokeStyle = corpo;
+  ctx.beginPath(); ctx.moveTo(cx - 4, y + 4); ctx.lineTo(cx - 9, y - 4); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx + 4, y + 4); ctx.lineTo(cx + 9, y - 4); ctx.stroke();
+  // Olhos amarelos virados na direção do movimento
+  ctx.fillStyle = '#ffe600';
+  ctx.fillRect(cx - 7 + e.dir * 3, cy - 6, 4, 4); ctx.fillRect(cx + 3 + e.dir * 3, cy - 6, 4, 4);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(cx - 6 + e.dir * 4, cy - 5, 2, 2); ctx.fillRect(cx + 4 + e.dir * 4, cy - 5, 2, 2);
+  // Etiqueta com o ID
+  fonte(10); ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillStyle = 'rgba(0,0,0,.6)';
+  const larg = ctx.measureText(e.id).width + 6;
+  ctx.fillRect(cx - larg / 2, y - 18, larg, 12);
+  ctx.fillStyle = e.grande ? '#d9a6ff' : '#ff8095';
+  ctx.fillText(e.id, cx, y - 7);
+  if (e.grande && e.vivo) { // vida restante do CVE grande
+    for (let i = 0; i < e.hp; i++) { ctx.fillStyle = '#d9a6ff'; ctx.fillRect(cx - 8 + i * 10, y - 24, 6, 4); }
+  }
+  ctx.restore();
+}
+
+function desenharPatch(c) {
+  if (c.pego) return;
+  const x = c.x - camX, y = c.y + Math.sin(tick * 0.08 + c.x) * 3;
+  if (x < -30 || x > W + 30) return;
+  ctx.shadowColor = '#39ff14'; ctx.shadowBlur = 12;
+  ctx.fillStyle = '#0d3b16'; ctx.fillRect(x - 9, y - 9, 18, 18);
+  ctx.strokeStyle = '#39ff14'; ctx.lineWidth = 2; ctx.strokeRect(x - 9, y - 9, 18, 18);
+  ctx.fillStyle = '#39ff14'; ctx.fillRect(x - 5, y - 1.5, 10, 3); ctx.fillRect(x - 1.5, y - 5, 3, 10);
+  ctx.shadowBlur = 0;
+  // "pinos" de chip
+  ctx.fillStyle = '#39ff14';
+  for (let i = -6; i <= 4; i += 5) { ctx.fillRect(x + i, y - 12, 2, 3); ctx.fillRect(x + i, y + 9, 2, 3); }
+}
+
+function desenharPowerup(u) {
+  if (u.pego) return;
+  const x = u.x - camX, y = u.y + Math.sin(tick * 0.1) * 4;
+  if (x < -40 || x > W + 40) return;
+  const cor = u.tipo === 'firewall' ? '#ff9f1c' : '#00e5ff';
+  ctx.shadowColor = cor; ctx.shadowBlur = 18;
+  if (u.tipo === 'firewall') {
+    // Muro de tijolos
+    ctx.fillStyle = '#5a2a00'; ctx.fillRect(x - 14, y - 12, 28, 24);
+    ctx.fillStyle = cor;
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) ctx.fillRect(x - 13 + c * 9 + (r % 2) * 4, y - 11 + r * 8, 7, 6);
+  } else {
+    // Escudo do antivírus
+    ctx.fillStyle = cor;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 14); ctx.lineTo(x + 13, y - 8); ctx.lineTo(x + 10, y + 6); ctx.lineTo(x, y + 14);
+    ctx.lineTo(x - 10, y + 6); ctx.lineTo(x - 13, y - 8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#003a44'; fonte(11); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('AV', x, y);
+  }
+  ctx.shadowBlur = 0;
+  fonte(10); ctx.fillStyle = cor; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText(u.tipo === 'firewall' ? 'FIREWALL' : 'ANTIVÍRUS', x, y + 17);
+}
+
+function desenharCheckpoint(c) {
+  const x = c.x - camX;
+  if (x < -40 || x > W + 40) return;
+  const cor = c.ativo ? '#00e5ff' : '#4b5563';
+  ctx.fillStyle = '#9ca3af'; ctx.fillRect(x, c.y - 70, 3, 70);
+  if (c.ativo) { ctx.shadowColor = cor; ctx.shadowBlur = 12; }
+  ctx.fillStyle = cor; ctx.fillRect(x + 3, c.y - 70, 34, 18);
+  ctx.shadowBlur = 0;
+  fonte(9); ctx.fillStyle = '#001018'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('BACKUP', x + 20, c.y - 61);
+}
+
+function desenharObjetivo(o) {
+  const x = o.x - camX, y = o.y;
+  if (x > W + 100 || x + o.w < -100) return;
+  if (o.tipo === 'terminal') {
+    // Terminal seguro
+    ctx.shadowColor = '#39ff14'; ctx.shadowBlur = 20;
+    ctx.fillStyle = '#1f2937'; ctx.fillRect(x, y, o.w, 54);
+    ctx.fillStyle = '#062b10'; ctx.fillRect(x + 5, y + 5, o.w - 10, 44);
+    ctx.shadowBlur = 0;
+    fonte(10); ctx.fillStyle = '#39ff14'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('$ safe', x + 8, y + 10);
+    ctx.fillText('[OK]', x + 8, y + 24);
+    if (tick % 40 < 20) ctx.fillRect(x + 40, y + 36, 7, 9);
+    ctx.fillStyle = '#374151'; ctx.fillRect(x + 25, y + 54, 10, 16); ctx.fillRect(x + 10, y + 70, 40, 10);
+    textoNeon('SAÍDA SEGURA', x + o.w / 2, y - 14, 12, '#39ff14', 'center', 8);
+  } else {
+    // Cofre final
+    const cx = x + o.w / 2, cy = y + 50;
+    ctx.shadowColor = '#ffe600'; ctx.shadowBlur = 20 + Math.sin(tick * 0.1) * 8;
+    ctx.fillStyle = '#4b5563'; ctx.fillRect(x, y, o.w, o.h);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#6b7280'; ctx.fillRect(x + 6, y + 6, o.w - 12, o.h - 12);
+    ctx.strokeStyle = '#ffe600'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2); ctx.stroke();
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(tick * 0.03);
+    for (let i = 0; i < 4; i++) { ctx.rotate(Math.PI / 2); ctx.fillStyle = '#ffe600'; ctx.fillRect(-2, -22, 4, 16); }
+    ctx.restore();
+    ctx.fillStyle = '#ffe600'; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+    textoNeon('COFRE', cx, y - 26, 14, '#ffe600', 'center', 10);
+    textoNeon('aplique o patch final', cx, y - 10, 10, '#ffe600', 'center', 6);
+  }
+}
+
+function desenharJogador() {
+  const p = jog;
+  const x = p.x - camX, y = p.y;
+  // Pisca quando está invulnerável
+  if (p.invul > 0 && Math.floor(p.invul / 4) % 2 === 0) return;
+  // Aura sutil (para a camisa preta não sumir no fundo escuro)
+  const grad = ctx.createRadialGradient(x + 13, y + 24, 4, x + 13, y + 24, 36);
+  grad.addColorStop(0, 'rgba(57,255,20,0.22)'); grad.addColorStop(1, 'rgba(57,255,20,0)');
+  ctx.fillStyle = grad; ctx.fillRect(x - 25, y - 15, 76, 76);
+
+  let passo = 0;
+  if (!p.noChao) passo = 1;
+  else if (p.anim > 0) passo = Math.round(Math.sin(p.anim * 3));
+  desenharPessoa(x, y + 4, PERSONAGENS.cristian, passo, p.dir, 2);
+
+  // Escudo do firewall/antivírus
+  if (p.escudo > 0) {
+    const fim = p.escudo < 90 && tick % 10 < 5; // pisca perto de acabar
+    if (!fim) {
+      ctx.strokeStyle = `rgba(0,229,255,${0.5 + Math.sin(tick * 0.3) * 0.3})`;
+      ctx.lineWidth = 3; ctx.shadowColor = '#00e5ff'; ctx.shadowBlur = 16;
+      ctx.beginPath(); ctx.ellipse(x + 13, y + 24, 26, 32, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
+  // Nome sobre o herói
+  fonte(10); ctx.fillStyle = '#39ff14'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText('CRISTIAN', x + 13, y - 2);
+}
+
+function desenharNPC(n) {
+  if (n.alpha <= 0) return;
+  const x = n.x - camX;
+  if (x < -60 || x > W + 60) return;
+  const cfg = PERSONAGENS[n.quem];
+  const dir = n.saindo ? 1 : (jog.x < n.x ? -1 : 1);
+  const passo = n.saindo ? Math.round(Math.sin(n.anim)) : 0;
+  ctx.globalAlpha = n.alpha;
+  fonte(10); ctx.fillStyle = cfg.cor; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText(cfg.nome.toUpperCase(), x + 13, n.y - 2);
+  ctx.globalAlpha = 1;
+  desenharPessoa(x, n.y + 4, cfg, passo, dir, 2, n.alpha);
+  // Balãozinho "!" chamando atenção
+  if (!n.visto && !n.saindo) {
+    ctx.globalAlpha = n.alpha;
+    textoNeon('!', x + 13, n.y - 22 + Math.sin(tick * 0.15) * 3, 18, cfg.cor, 'center', 10);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function desenharDicas() {
+  fonte(14);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (const d of nivel.dicas) {
+    const x = d.x - camX;
+    if (x > W || x < -500) continue;
+    ctx.fillStyle = 'rgba(57,255,20,0.75)';
+    ctx.fillText(d.t, x, d.y);
+  }
+}
+
+function desenharEfeitos() {
+  for (const q of particulas) {
+    ctx.globalAlpha = Math.min(1, q.vida / 30);
+    ctx.fillStyle = q.cor; ctx.fillRect(q.x - camX - 2, q.y - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+  fonte(12); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (const t of textos) {
+    ctx.globalAlpha = Math.min(1, t.vida / 30);
+    ctx.shadowColor = t.cor; ctx.shadowBlur = 8;
+    ctx.fillStyle = t.cor; ctx.fillText(t.t, t.x - camX, t.y);
+  }
+  ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+}
+
+function coracao(x, y, cor) {
+  const r = (a, b, c, d) => ctx.fillRect(x + a * 2, y + b * 2, c * 2, d * 2);
+  ctx.fillStyle = cor;
+  r(1, 0, 2, 1); r(4, 0, 2, 1); r(0, 1, 7, 2); r(1, 3, 5, 1); r(2, 4, 3, 1); r(3, 5, 1, 1);
+}
+
+function desenharHUD() {
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(0, 0, W, 40);
+  ctx.fillStyle = TEMAS[nivel.tema].topo; ctx.fillRect(0, 40, W, 1);
+
+  // Vidas
+  fonte(13); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#9ca3af';
+  ctx.fillText('VIDAS', 14, 20);
+  for (let i = 0; i < Math.max(3, vidas); i++) coracao(66 + i * 18, 14, i < vidas ? '#ff2a4d' : '#3f3f46');
+
+  // Pontos
+  textoNeon('PONTOS ' + String(pontos).padStart(6, '0'), 170, 20, 15, '#39ff14', 'left', 6);
+
+  // Nome da fase
+  textoNeon(nivel.nome, W / 2 + 70, 20, 14, TEMAS[nivel.tema].topo, 'center', 6);
+
+  // Timer
+  if (nivel.tempo > 0) {
+    const critico = tempoRestante < 15;
+    const cor = critico ? (tick % 20 < 10 ? '#ff2a4d' : '#ffe600') : '#ffe600';
+    textoNeon('⏱ ' + Math.ceil(tempoRestante) + 's', W - 70, 20, 17, cor, 'center', 10);
+  }
+
+  // Barra do escudo
+  if (jog.escudo > 0) {
+    const frac = jog.escudo / jog.escudoMax;
+    ctx.fillStyle = '#0b2a33'; ctx.fillRect(14, 50, 160, 8);
+    ctx.fillStyle = '#00e5ff'; ctx.fillRect(14, 50, 160 * frac, 8);
+    fonte(10); ctx.fillStyle = '#00e5ff'; ctx.textAlign = 'left'; ctx.fillText('ESCUDO', 180, 54);
+  }
+
+  // Alerta de ransomware
+  if (nivel.tema === 'ransomware' && tick % 60 < 40) {
+    textoNeon('⚠ RANSOMWARE DETECTADO ⚠', W / 2, 58, 12, '#ff2a4d', 'center', 8);
+  }
+}
+
+/* Caixa de painel genérica para telas de mensagem */
+function painel(x, y, w, h, cor) {
+  ctx.fillStyle = 'rgba(0,8,4,0.88)';
+  ctx.fillRect(x, y, w, h);
+  ctx.shadowColor = cor; ctx.shadowBlur = 16;
+  ctx.strokeStyle = cor; ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  ctx.shadowBlur = 0;
+}
+
+function piscarPrompt(t, y, cor = '#39ff14') {
+  if (tick % 60 < 40) textoNeon(t, W / 2, y, 15, cor, 'center', 8);
+}
+
+function desenharMundo() {
+  const tema = nivel.tema;
+  const tx = tremor > 0 ? (Math.random() - 0.5) * 8 : 0;
+  ctx.save();
+  ctx.translate(tx, 0);
+  desenharFundo(tema, camX);
+  desenharDicas();
+  for (const p of nivel.plataformas) desenharPlataforma(p, tema);
+  for (const c of nivel.checkpoints) desenharCheckpoint(c);
+  desenharObjetivo(nivel.objetivo);
+  for (const c of nivel.patches) desenharPatch(c);
+  for (const u of nivel.powerups) desenharPowerup(u);
+  for (const e of nivel.inimigos) desenharCVE(e);
+  for (const n of nivel.npcs) desenharNPC(n);
+  desenharJogador();
+  desenharEfeitos();
+  ctx.restore();
+  // Brilho vermelho pulsante na fase do ransomware
+  if (tema === 'ransomware') {
+    ctx.fillStyle = `rgba(255,0,40,${0.04 + Math.sin(tick * 0.08) * 0.04})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  desenharHUD();
+}
+
+/* ---------------- Telas ---------------- */
+function telaInicio() {
+  desenharFundo('menu', tick * 0.5);
+  // Banner de aniversário
+  const pulso = 0.6 + Math.sin(tick * 0.08) * 0.4;
+  ctx.globalAlpha = pulso;
+  textoNeon('★  FELIZ ANIVERSÁRIO, CRISTIAN!  ★', W / 2, 60, 30, '#ff7ce5', 'center', 24);
+  ctx.globalAlpha = 1;
+
+  textoNeon('CRISTIAN vs. OS CVEs', W / 2, 130, 46, '#39ff14', 'center', 22);
+  textoNeon('Operação Patch Final', W / 2, 172, 18, '#00e5ff', 'center', 10);
+
+  // Herói e um CVE
+  desenharPessoa(W / 2 - 130, 205, PERSONAGENS.cristian, Math.round(Math.sin(tick * 0.15)), 1, 4);
+  const falso = { x: W / 2 + 70 + camX, y: 270, w: 40, h: 34, dir: -1, id: 'CVE-20XX-????', grande: false, vivo: true, morte: 0, atordoado: 0, hp: 1 };
+  desenharCVE(falso);
+  textoNeon('VS', W / 2, 260, 24, '#ffe600', 'center', 12);
+
+  fonte(15, 'normal'); ctx.fillStyle = '#b6f5c0'; ctx.textAlign = 'center';
+  ctx.fillText('← → / A D: andar     ESPAÇO / W: pular     P: pausa     M: som', W / 2, 395);
+  ctx.fillText('Pule em cima dos CVEs, colete patches e proteja os endpoints!', W / 2, 420);
+  piscarPrompt(document.body.classList.contains('toque') ? '[ TOQUE PARA COMEÇAR ]' : '[ PRESSIONE ENTER PARA COMEÇAR ]', 475);
+}
+
+function telaIntro() {
+  desenharMundo();
+  painel(150, 130, 660, 270, TEMAS[nivel.tema].topo);
+  textoNeon(nivel.mensagem, W / 2, 175, 20, '#ff7ce5', 'center', 12);
+  textoNeon(nivel.nome, W / 2, 222, 28, TEMAS[nivel.tema].topo, 'center', 16);
+  fonte(16, 'normal'); ctx.fillStyle = '#d1fae5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  quebrarTexto(nivel.descricao, 580).forEach((l, i) => ctx.fillText(l, W / 2, 270 + i * 24));
+  if (nivel.tempo > 0) textoNeon(`Você tem ${nivel.tempo} segundos!`, W / 2, 330, 16, '#ffe600', 'center', 8);
+  piscarPrompt('[ ENTER / ESPAÇO / TOQUE ]', 370);
+}
+
+function telaDialogo() {
+  desenharMundo();
+  const d = dialogo, cfg = PERSONAGENS[d.npc.quem];
+  const dy = -280; // caixa no topo da tela, para os personagens ficarem visíveis
+  ctx.save(); ctx.translate(0, dy);
+  painel(40, 350, 880, 170, cfg.cor);
+  // Retrato do colega
+  ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(58, 368, 120, 134);
+  desenharPessoa(80, 382, cfg, 0, 1, 4);
+  textoNeon(cfg.nome.toUpperCase(), 200, 375, 18, cfg.cor, 'left', 8);
+  // Texto com efeito de digitação
+  fonte(17, 'normal'); ctx.fillStyle = '#ecfdf5'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  let resto = Math.floor(d.chars);
+  d.linhas.forEach((l, i) => {
+    if (resto <= 0) return;
+    ctx.fillText(l.slice(0, resto), 200, 396 + i * 22);
+    resto -= l.length + 1;
+  });
+  if (d.chars >= d.total && tick % 50 < 32) {
+    fonte(13); ctx.fillStyle = cfg.cor; ctx.textAlign = 'right';
+    ctx.fillText('▶ continuar', 900, 496);
+  }
+  ctx.restore();
+}
+
+function telaPausa() {
+  desenharMundo();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+  painel(300, 180, 360, 180, '#39ff14');
+  textoNeon('PAUSA', W / 2, 230, 36, '#39ff14', 'center', 16);
+  fonte(14, 'normal'); ctx.fillStyle = '#b6f5c0'; ctx.textAlign = 'center';
+  ctx.fillText('Até o Cristian merece um café.', W / 2, 275);
+  piscarPrompt('[ P / ENTER / TOQUE PARA VOLTAR ]', 320);
+}
+
+function telaConcluido() {
+  desenharMundo();
+  painel(170, 140, 620, 250, '#39ff14');
+  textoNeon(nivel.concluido, W / 2, 190, 22, '#39ff14', 'center', 14);
+  fonte(16, 'normal'); ctx.fillStyle = '#d1fae5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('Bônus de fase: +' + nivel.bonus, W / 2, 240);
+  ctx.fillText('Pontuação: ' + pontos, W / 2, 268);
+  const prox = nivelAtual < NIVEIS.length - 1 ? 'Próxima fase →' : 'Ver mensagem final ★';
+  textoNeon('Feliz aniversário, Cristian!', W / 2, 310, 16, '#ff7ce5', 'center', 10);
+  if (tempoEstado > 45) piscarPrompt('[ ' + prox + ' ]', 355);
+}
+
+function telaGameOver() {
+  desenharMundo();
+  ctx.fillStyle = 'rgba(40,0,10,0.6)'; ctx.fillRect(0, 0, W, H);
+  painel(170, 150, 620, 230, '#ff2a4d');
+  if (motivoGameOver === 'tempo') {
+    textoNeon('TEMPO ESGOTADO!', W / 2, 200, 32, '#ff2a4d', 'center', 16);
+    fonte(16, 'normal'); ctx.fillStyle = '#fecdd3'; ctx.textAlign = 'center';
+    ctx.fillText('O ransomware chegou ao cofre... mas a gente tem backup!', W / 2, 250);
+  } else {
+    textoNeon('SISTEMA COMPROMETIDO!', W / 2, 200, 32, '#ff2a4d', 'center', 16);
+    fonte(16, 'normal'); ctx.fillStyle = '#fecdd3'; ctx.textAlign = 'center';
+    ctx.fillText('Calma, Cristian: restaurando a fase a partir do backup.', W / 2, 250);
+  }
+  ctx.fillText('Seu progresso nas fases anteriores está salvo.', W / 2, 278);
+  if (tempoEstado > 45) piscarPrompt('[ TENTAR DE NOVO ]', 335, '#ff8095');
+}
+
+function telaVitoria() {
+  desenharFundo('menu', tick);
+  // Confetes
+  for (const c of confetes) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
+    ctx.fillStyle = c.cor; ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+    ctx.restore();
+  }
+  const escala = 1 + Math.sin(tick * 0.06) * 0.04;
+  ctx.save(); ctx.translate(W / 2, 62); ctx.scale(escala, escala);
+  textoNeon('PARABÉNS, CRISTIAN!', 0, 0, 44, '#39ff14', 'center', 26);
+  ctx.restore();
+  textoNeon('★ Feliz aniversário! ★', W / 2, 112, 24, '#ff7ce5', 'center', 16);
+  textoNeon('Ataque contido. Todos os endpoints protegidos.', W / 2, 148, 15, '#00e5ff', 'center', 8);
+  textoNeon('PONTUAÇÃO FINAL: ' + pontos, W / 2, 182, 22, '#ffe600', 'center', 12);
+
+  fonte(16, 'normal'); ctx.fillStyle = '#ecfdf5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  quebrarTexto(MENSAGEM_FINAL, 720).forEach((l, i) => ctx.fillText(l, W / 2, 222 + i * 22));
+  textoNeon(ASSINATURA, W / 2, 222 + 3 * 22 + 4, 14, '#ff7ce5', 'center', 6);
+
+  // A equipe toda comemorando junto
+  const pulo = i => Math.abs(Math.sin(tick * 0.12 + i)) * -14;
+  const base = 390;
+  desenharPessoa(W / 2 - 250, base + pulo(0), PERSONAGENS.danrley, 0, 1, 3);
+  desenharPessoa(W / 2 - 110, base + pulo(1), PERSONAGENS.luiz, 0, 1, 3);
+  desenharPessoa(W / 2 + 30, base - 6 + pulo(2), PERSONAGENS.cristian, 0, 1, 3.4);
+  desenharPessoa(W / 2 + 180, base + pulo(3), PERSONAGENS.andreia, 0, -1, 3);
+
+  if (tempoEstado > 90) piscarPrompt('[ ENTER / TOQUE PARA JOGAR DE NOVO ]', 520, '#ffe600');
+}
+
+function desenhar() {
+  switch (estado) {
+    case 'inicio':    telaInicio(); break;
+    case 'intro':     telaIntro(); break;
+    case 'jogando':   desenharMundo(); break;
+    case 'dialogo':   telaDialogo(); break;
+    case 'pausa':     telaPausa(); break;
+    case 'concluido': telaConcluido(); break;
+    case 'gameover':  telaGameOver(); break;
+    case 'vitoria':   telaVitoria(); break;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   10. LAÇO PRINCIPAL (passo fixo de 60 quadros por segundo,
+       para rodar igual em monitores de 60Hz, 120Hz etc.)
+--------------------------------------------------------------------- */
+const PASSO = 1000 / 60;
+let acumulado = 0, ultimo = performance.now();
+function laco(agora) {
+  acumulado += Math.min(100, agora - ultimo);
+  ultimo = agora;
+  while (acumulado >= PASSO) {
+    atualizar();
+    limparApertos();
+    acumulado -= PASSO;
+  }
+  desenhar();
+  requestAnimationFrame(laco);
+}
+requestAnimationFrame(laco);
+</script>
+</body>
+</html>
